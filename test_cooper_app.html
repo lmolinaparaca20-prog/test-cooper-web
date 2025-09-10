@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Test de Cooper con Geolocalización y Alertas</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    label { display: block; margin-top: 10px; }
+    input, select, button { margin-top: 5px; padding: 5px; }
+    table { border-collapse: collapse; margin-top: 20px; width: 100%; }
+    table, th, td { border: 1px solid #ccc; }
+    th, td { padding: 8px; text-align: center; }
+    .controls { margin-top: 20px; }
+    canvas { margin-top: 20px; max-width: 100%; }
+  </style>
+</head>
+<body>
+  <h1>Test de Cooper con Geolocalización y Alertas</h1>
+
+  <label>Edad: <input type="number" id="edad"></label>
+  <label>Género:
+    <select id="genero">
+      <option value="male">Masculino</option>
+      <option value="female">Femenino</option>
+    </select>
+  </label>
+  <label>Distancia recorrida (m): <input type="number" id="distancia" readonly></label>
+  <button onclick="calcularResultado()">Calcular Resultado</button>
+  <button onclick="iniciarMedicion()">Iniciar medición GPS</button>
+  <button onclick="detenerMedicion()">Detener medición GPS</button>
+
+  <h2>Resultado</h2>
+  <div id="resultado"></div>
+  <div id="tablaReferencia"></div>
+
+  <h2>Historial</h2>
+  <div class="controls">
+    <label>Filtrar por edad: <input type="number" id="filtroEdad"></label>
+    <label>Filtrar por género:
+      <select id="filtroGenero">
+        <option value="">Todos</option>
+        <option value="male">Masculino</option>
+        <option value="female">Femenino</option>
+      </select>
+    </label>
+    <label>Filtrar por categoría:
+      <select id="filtroCategoria">
+        <option value="">Todas</option>
+        <option value="Excelente">Excelente</option>
+        <option value="Bueno">Bueno</option>
+        <option value="Promedio">Promedio</option>
+        <option value="Pobre">Pobre</option>
+        <option value="Muy pobre">Muy pobre</option>
+      </select>
+    </label>
+    <button onclick="aplicarFiltros()">Aplicar filtros</button>
+    <button onclick="limpiarFiltros()">Limpiar filtros</button>
+
+    <label>Ordenar por:
+      <select id="ordenarPor" onchange="mostrarHistorial()">
+        <option value="fecha">Fecha</option>
+        <option value="edad">Edad</option>
+        <option value="distancia">Distancia</option>
+      </select>
+    </label>
+  </div>
+
+  <button onclick="exportarCSV()">Exportar CSV (todo)</button>
+  <button onclick="exportarCSV(true)">Exportar CSV (filtrado)</button>
+  <button onclick="imprimirHistorial()">Imprimir PDF (todo)</button>
+  <button onclick="imprimirHistorial(true)">Imprimir PDF (filtrado)</button>
+
+  <table id="historialTabla"></table>
+
+  <h2>Gráficos Estadísticos</h2>
+  <canvas id="graficoCategorias" height="200"></canvas>
+  <canvas id="graficoDistancias" height="200"></canvas>
+
+  <script>
+    const tablas = {
+      male: [
+        { min: 13, max: 19, valores: { Excelente: 2800, Bueno: 2400, Promedio: 2200, Pobre: 1600, "Muy pobre": 0 } },
+        { min: 20, max: 29, valores: { Excelente: 2700, Bueno: 2300, Promedio: 2100, Pobre: 1500, "Muy pobre": 0 } },
+        { min: 30, max: 39, valores: { Excelente: 2500, Bueno: 2200, Promedio: 1900, Pobre: 1400, "Muy pobre": 0 } }
+      ],
+      female: [
+        { min: 13, max: 19, valores: { Excelente: 2300, Bueno: 2100, Promedio: 1800, Pobre: 1500, "Muy pobre": 0 } },
+        { min: 20, max: 29, valores: { Excelente: 2200, Bueno: 2000, Promedio: 1700, Pobre: 1400, "Muy pobre": 0 } },
+        { min: 30, max: 39, valores: { Excelente: 2000, Bueno: 1800, Promedio: 1500, Pobre: 1200, "Muy pobre": 0 } }
+      ]
+    };
+
+    let historial = JSON.parse(localStorage.getItem("historialCooper")) || [];
+    let filtros = { edad: "", genero: "", categoria: "" };
+
+    let watchId = null;
+    let ultimaPos = null;
+    let distanciaTotal = 0;
+
+    const umbrales = [800, 1600, 2200, 2800];
+
+    function distanciaHaversine(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const toRad = angle => angle * Math.PI / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon/2)**2;
+      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+      return R * c;
+    }
+
+    function iniciarMedicion() {
+      if (navigator.geolocation) {
+        watchId = navigator.geolocation.watchPosition(actualizarPosicion, manejarError, { enableHighAccuracy: true, maximumAge: 1000 });
+      } else alert('Geolocalización no soportada');
+    }
+
+    function detenerMedicion() {
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+        ultimaPos = null;
+        distanciaTotal = 0;
+        document.getElementById('distancia').value = 0;
+      }
+    }
+
+    function actualizarPosicion(pos) {
+      const { latitude, longitude } = pos.coords;
+      if (ultimaPos) {
+        distanciaTotal += distanciaHaversine(ultimaPos.lat, ultimaPos.lon, latitude, longitude);
+        document.getElementById('distancia').value = Math.round(distanciaTotal);
+        umbrales.forEach(umbral => {
+          if (Math.round(distanciaTotal) === umbral) {
+            alert(`¡Has alcanzado ${umbral} metros!`);
+          }
+        });
+      }
+      ultimaPos = { lat: latitude, lon: longitude };
+    }
+
+    function manejarError(error) {
+      console.error('Error de geolocalización:', error.message);
+    }
+
+    function obtenerCategoria(genero, edad, distancia) {
+      const rango = tablas[genero].find(r => edad >= r.min && edad <= r.max);
+      if (!rango) return "Sin tabla";
+      for (const [cat, val] of Object.entries(rango.valores)) {
+        if (distancia >= val) return cat;
+      }
+      return "Muy pobre";
+    }
+
+    function calcularResultado() {
+      const edad = parseInt(document.getElementById("edad").value);
+      const genero = document.getElementById("genero").value;
+      const distancia = parseInt(document.getElementById("distancia").value);
+      if (!edad || !distancia) return;
+      const categoria = obtenerCategoria(genero, edad, distancia);
+      document.getElementById("resultado").innerText = `Categoría: ${categoria}`;
+      const registro = { fecha: new Date().toLocaleString(), edad, genero, distancia, categoria };
+      historial.push(registro);
+      localStorage.setItem("historialCooper", JSON.stringify(historial));
+      mostrarHistorial();
+    }
+
+    // Las funciones mostrarTablaReferencia, mostrarHistorial, aplicarFiltros, limpiarFiltros, exportarCSV, imprimirHistorial y actualizarGraficos deben ser implementadas según versión anterior
+
+    mostrarHistorial();
+  </script>
+</body>
+</html>
